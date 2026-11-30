@@ -1,9 +1,10 @@
 {
-  "name": "anti-rea",
+  "name": "ironveil",
   "version": "1.0.0",
-  "description": "Multi-layer Anti-Reverse-Engineering & Anti-AI-Agent (anti-REA) build auditor, hardener, and runtime guard toolkit.",
+  "description": "Zero-dependency anti-reverse-engineering & anti-AI-agent (anti-REA) build auditor, artifact hardener, and multi-platform runtime guard.",
   "main": "src/index.js",
   "bin": {
+    "ironveil": "./bin/anti-rea.js",
     "anti-rea": "./bin/anti-rea.js"
   },
   "scripts": {
@@ -13,10 +14,12 @@
   "keywords": [
     "security",
     "anti-reverse-engineering",
+    "anti-rea",
     "obfuscation",
     "anti-debug",
     "hardening",
-    "anti-rea"
+    "devsecops",
+    "electron-security"
   ],
   "license": "MIT",
   "engines": {

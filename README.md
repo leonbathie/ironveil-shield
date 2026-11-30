@@ -1,71 +1,106 @@
-# anti-rea
+<div align="center">
 
-**Multi-layer Anti-Reverse-Engineering & Anti-AI-Agent (`anti-rea`) hardening toolkit.**
+# 🛡️ IronVeil
 
-`anti-rea` aide à protéger vos applications contre la rétro-ingénierie automatisée par des agents IA (comme REA / *Reverse Engineer Anything*) et des outils classiques (Ghidra, IDA, JADX, DevTools, extracteurs ASAR).
+**Multi-Layer Anti-Reverse-Engineering & Anti-AI-Agent (`anti-rea`) Hardening Toolkit**
 
-> [!IMPORTANT]
-> **Réalité technique :** Aucun outil client-side ne peut rendre la rétro-ingénierie 100 % impossible si le code s'exécute sur la machine de l'utilisateur. La seule protection absolue pour un algorithme critique ou un secret reste de **l'exécuter côté serveur (Backend API)**. `anti-rea` réduit drastiquement la surface d'analyse, élimine les fuites de contexte sémantique dont se nourrissent les LLM et complique l'analyse statique et dynamique.
+*Audit builds, strip semantic leaks, harden client artifacts, and deploy runtime anti-debug guards — built to resist automated AI reverse-engineering agents (REA) and traditional static/dynamic analyzers.*
 
----
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Node.js >= 18](https://img.shields.io/badge/Node.js-%3E%3D18.0.0-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-0-success.svg)](#)
+[![CI Status](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](.github/workflows/anti-rea-ci.yml)
 
-## Fonctionnalités
-
-1. **Audit automatisé (`anti-rea audit <dir>`)**
-   Détecte ce qui permet aux agents IA de comprendre et cloner une app rapidement :
-   - Source Maps exposés (`.map`, `//# sourceMappingURL=`)
-   - Symboles de debug (`.pdb`, `.dSYM`, `.debug`)
-   - Archives Electron non protégées (`.asar`)
-   - Clés API / secrets en clair (`.env`, tokens OpenAI/AWS/GitHub/Stripe, etc.)
-   - Instructions `debugger`, `console.log` verbeux, fichiers JS non minifiés
-
-2. **Durcissement de build (`anti-rea harden <dir> --out <outDir>`)**
-   - Supprime automatiquement les fichiers `.map`, `.pdb`, `.dSYM` et les références `sourceMappingURL`
-   - Nettoie les commentaires et les appels `console.debug` / `debugger`
-   - Applique un encodage/obfuscation des chaînes littérales et des identifiants (ou utilise `javascript-obfuscator` si installé)
-   - Génère un rapport JSON de durcissement
-
-3. **Gardes Runtime (`anti-rea init-guard <dir>`)**
-   - `js-guard.js` : protection JS/Web/Electron (piège anti-DevTools par dérive temporelle, détection de hooks sur fonctions natives, neutralisation de `console` en production)
-   - `native-guard.h` : header C/C++ multi-OS (`IsDebuggerPresent` / `CheckRemoteDebuggerPresent` sur Windows, `ptrace` / `TracerPid` sur Linux, `sysctl P_TRACED` sur macOS, détection temporelle de pas-à-pas)
-
-4. **CI/CD GitHub Actions**
-   - Workflow prêt à l'emploi (`.github/workflows/anti-rea-ci.yml`) pour bloquer toute release contenant des fuites de rétro-ingénierie.
+</div>
 
 ---
 
-## Utilisation rapide
+## Why IronVeil?
 
-```bash
-# 1. Auditer un dossier de build (ex: ./dist)
-node bin/anti-rea.js audit ./dist
+Modern AI-powered reverse-engineering tools (such as **REA — Reverse Engineer Anything**, coupled with Ghidra, IDA Pro, JADX, or Electron extractors) rely heavily on **semantic context**: unminified code, source maps, debug symbols, plain-text strings, hardcoded secrets, and predictable runtime behavior.
 
-# Mode strict (retourne un code erreur 1 si des failles critiques/hautes sont trouvées)
-node bin/anti-rea.js audit ./dist --strict
+**IronVeil** acts as an automated **DevSecOps shield** before you ship:
+1. **Exposes & scores** reverse-engineering leaks in your build output.
+2. **Hardens & strips** client artifacts to starve static analyzers and LLMs of readable context.
+3. **Injects runtime guards** (JavaScript & C/C++) to detect debuggers, hooks, and tampering.
 
-# 2. Durcir un build dans un dossier de sortie
-node bin/anti-rea.js harden ./dist --out ./dist-hardened
-
-# 3. Copier les gardes runtime (JS + C/C++) dans votre projet
-node bin/anti-rea.js init-guard ./src/security
+```mermaid
+flowchart LR
+    A["Build Output (dist/)"] --> B["1. ironveil audit"]
+    B -->|Score & Leaks| C["2. ironveil harden"]
+    C --> D["Stripped & Hardened Build"]
+    E["3. ironveil init-guard"] --> F["Runtime JS + C/C++ Guards"]
+    D --> G["Production Release"]
+    F --> G
 ```
 
-## Architecture recommandée (Anti-REA maximal)
+---
 
-1. **Backend-first** : gardez la logique propriétaire, les prompts et les clés API sur serveur.
-2. **Audit CI** : exécutez `anti-rea audit ./dist --strict` avant chaque déploiement.
-3. **Obfuscation / Compilation native** :
-   - JS/Electron : utilisez `bytenode` (bytecode V8) ou des addons natifs N-API / WASM.
-   - C/C++/Rust : compilez avec `-O3`, `-s` (`strip`), `-fvisibility=hidden`, sans `.pdb`.
-   - Android : activez `R8`/`ProGuard` + code sensible en C/C++ (NDK).
-   - .NET : compilez en `NativeAOT` ou utilisez un obfuscateur avec virtualisation.
+## Features
 
-## Tests
+| Module | Capability | Target Threat |
+| :--- | :--- | :--- |
+| **`audit`** | Scans for `.map`, `.pdb`, `.dSYM`, `.asar`, `.env`, hardcoded API keys, `debugger`, and unminified JS | AI context extraction, secret leaks, symbol recovery |
+| **`harden`** | Strips debug/map/env files, removes comments & `sourceMappingURL`, encodes ASCII string literals | Static string dumping, LLM code comprehension |
+| **`js-guard.js`** | Detects hooked native APIs (`fetch`, `JSON.stringify`), DevTools timing anomalies, neuters `console` | Dynamic browser/Electron inspection & hooking |
+| **`native-guard.h`** | Cross-platform anti-debug (`IsDebuggerPresent`, `TracerPid`, `sysctl P_TRACED`) | Ghidra/IDA/x64dbg/LLDB dynamic attachment |
+| **GitHub Actions CI** | Automated `audit` gate on every push and pull request | Accidental release of unhardened builds |
+
+---
+
+## Quick Start
+
+### 1. Audit your build
+```bash
+node bin/anti-rea.js audit ./dist
+```
+Use `--strict` in CI/CD pipelines to fail the build (`exit 1`) if any `CRITICAL` or `HIGH` leak is found:
+```bash
+node bin/anti-rea.js audit ./dist --strict
+```
+Add `--json` for machine-readable output.
+
+### 2. Harden your build artifacts
+```bash
+node bin/anti-rea.js harden ./dist --out ./dist-hardened
+```
+*(Optional: pass `--no-encode-strings` to keep string literals unencoded.)*
+
+### 3. Deploy runtime guards
+```bash
+node bin/anti-rea.js init-guard ./src/security
+```
+This copies:
+- `js-guard.js` — Ready for Web, Node.js, or Electron.
+- `native-guard.h` — Header-only C/C++ guard for Windows, Linux, and macOS.
+
+---
+
+## Threat Model & Architectural Reality
+
+> [!IMPORTANT]
+> **No client-side protection can make reverse engineering 100% impossible.** Any code executed on an end-user's CPU or browser can eventually be observed dynamically.
+>
+> **IronVeil** dramatically raises the cost of automated analysis and blocks naive/AI-assisted cloning. For **absolute protection** of proprietary algorithms, AI prompts, licensing logic, or API keys, **always keep them on a backend server** behind authenticated endpoints.
+
+### Recommended Stack Hardening Matrix
+
+| Stack | Recommended Complementary Protections |
+| :--- | :--- |
+| **Electron / Node.js** | Compile critical JS to V8 bytecode (`bytenode`) or native N-API addons (C++/Rust) + `ironveil harden` |
+| **Web / React / Vue** | Disable source maps in prod + `javascript-obfuscator` / WASM for sensitive logic + `js-guard.js` |
+| **Android (Kotlin/Java)** | Enable R8/ProGuard full mode + move core logic to NDK (`.so` stripped) + `native-guard.h` |
+| **C / C++ / Rust** | Compile with `-O3 -s -fvisibility=hidden` (GCC/Clang) or `/O2 /GL` without `.pdb` (MSVC) + `native-guard.h` |
+| **.NET / C#** | Publish as `NativeAOT` or apply IL virtualization/obfuscation |
+
+---
+
+## Development & Tests
 
 ```bash
 npm test
 ```
 
-## Licence
+## License
 
-MIT
+Released under the [MIT License](LICENSE).
