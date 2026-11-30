@@ -4,12 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { walkFiles } = require('./auditor');
 
-const STRIP_EXTENSIONS = new Set(['.map', '.pdb', '.debug']);
+const STRIP_EXTENSIONS = new Set(['.map', '.pdb', '.debug', '.dsym']);
 const JS_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 
 /**
  * Encode ASCII string literals into hex-escaped equivalents to hinder naive
- * string extraction and LLM semantic scanning when no external obfuscator is used.
+ * string extraction and LLM semantic scanning.
  * @param {string} code
  * @returns {string}
  */
@@ -27,7 +27,7 @@ function encodeStringsLight(code) {
 }
 
 /**
- * Apply lightweight JS hardening: strip comments, sourceMappingURL, debugger,
+ * Harden JavaScript: strip comments, sourceMappingURL, debugger,
  * and optionally hex-encode string literals.
  * @param {string} source
  * @param {{ encodeStrings?: boolean }} [options]
@@ -44,22 +44,56 @@ function hardenJavaScript(source, options = {}) {
     out = encodeStringsLight(out);
   }
 
-  // Collapse redundant blank lines and leading indentation
-  out = out
+  return out
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean)
     .join('\n');
-
-  return out;
 }
 
 /**
- * Copy and harden a build directory into outDir.
+ * Harden CSS or HTML by removing comments and extra whitespace.
+ * @param {string} source
+ * @param {string} ext
+ * @returns {string}
+ */
+function hardenMarkupOrCss(source, ext) {
+  if (ext === '.css') {
+    return source
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\*#\s*sourceMappingURL=.*?\*\//g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  return source
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/>\s+</g, '><')
+    .trim();
+}
+
+/**
+ * Harden Python or Shell scripts by stripping non-shebang comments
+ * (preserving indentation for Python).
+ * @param {string} source
+ * @returns {string}
+ */
+function hardenScript(source) {
+  return source
+    .split(/\r?\n/)
+    .filter((line, idx) => {
+      const trimmed = line.trim();
+      if (idx === 0 && trimmed.startsWith('#!')) return true;
+      if (!trimmed || trimmed.startsWith('#')) return false;
+      return true;
+    })
+    .join('\n');
+}
+
+/**
+ * Copy and harden a build/project directory into outDir across Web, Scripts, and Native artifacts.
  * @param {string} inputDir
  * @param {string} outDir
  * @param {{ encodeStrings?: boolean }} [options]
- * @returns {{ inputDir: string, outDir: string, copied: number, stripped: string[], hardenedJs: string[] }}
  */
 function hardenDirectory(inputDir, outDir, options = {}) {
   const absIn = path.resolve(inputDir);
@@ -73,7 +107,7 @@ function hardenDirectory(inputDir, outDir, options = {}) {
   const files = walkFiles(absIn);
 
   const stripped = [];
-  const hardenedJs = [];
+  const hardenedFiles = [];
   let copied = 0;
 
   for (const filePath of files) {
@@ -91,9 +125,18 @@ function hardenDirectory(inputDir, outDir, options = {}) {
 
     if (JS_EXTENSIONS.has(ext)) {
       const raw = fs.readFileSync(filePath, 'utf8');
-      const hardened = hardenJavaScript(raw, options);
-      fs.writeFileSync(destPath, hardened, 'utf8');
-      hardenedJs.push(rel);
+      fs.writeFileSync(destPath, hardenJavaScript(raw, options), 'utf8');
+      hardenedFiles.push(rel);
+      copied++;
+    } else if (ext === '.css' || ext === '.html') {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      fs.writeFileSync(destPath, hardenMarkupOrCss(raw, ext), 'utf8');
+      hardenedFiles.push(rel);
+      copied++;
+    } else if (ext === '.py' || ext === '.sh') {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      fs.writeFileSync(destPath, hardenScript(raw), 'utf8');
+      hardenedFiles.push(rel);
       copied++;
     } else {
       fs.copyFileSync(filePath, destPath);
@@ -106,11 +149,14 @@ function hardenDirectory(inputDir, outDir, options = {}) {
     outDir: absOut,
     copied,
     stripped,
-    hardenedJs
+    hardenedFiles,
+    hardenedJs: hardenedFiles.filter((f) => JS_EXTENSIONS.has(path.extname(f).toLowerCase()))
   };
 }
 
 module.exports = {
   hardenDirectory,
-  hardenJavaScript
+  hardenJavaScript,
+  hardenMarkupOrCss,
+  hardenScript
 };

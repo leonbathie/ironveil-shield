@@ -1,10 +1,12 @@
 'use strict';
 
 const { auditDirectory } = require('./auditor');
-const { hardenDirectory, hardenJavaScript } = require('./hardener');
+const { hardenDirectory, hardenJavaScript, hardenMarkupOrCss, hardenScript } = require('./hardener');
 
 module.exports = {
   auditDirectory,
   hardenDirectory,
-  hardenJavaScript
+  hardenJavaScript,
+  hardenMarkupOrCss,
+  hardenScript
 };

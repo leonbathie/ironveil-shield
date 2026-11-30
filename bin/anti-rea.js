@@ -5,13 +5,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { auditDirectory, hardenDirectory } = require('../src');
 
+const GUARD_FILES = [
+  'js-guard.js',
+  'native-guard.h',
+  'python-guard.py',
+  'android-guard.kt',
+  'ironveil-proguard.pro'
+];
+
 function printHelp() {
-  console.log(`anti-rea v1.0.0 — Anti-Reverse-Engineering & Anti-AI-Agent Toolkit
+  console.log(`IronVeil (anti-rea) v1.0.0 — Universal Anti-Reverse-Engineering Toolkit
+Supports: Web/JS/Electron, Mobile (Android/iOS), Desktop (.NET/C/C++/Rust), Scripts (Python/Shell)
 
 Usage:
-  anti-rea audit <dir> [--strict] [--json]
-  anti-rea harden <dir> --out <outDir> [--no-encode-strings]
-  anti-rea init-guard <destDir>
+  ironveil audit <dir> [--strict] [--json]
+  ironveil harden <dir> --out <outDir> [--no-encode-strings]
+  ironveil init-guard <destDir>
 `);
 }
 
@@ -42,7 +51,8 @@ function main() {
     if (asJson) {
       console.log(JSON.stringify(report, null, 2));
     } else {
-      console.log(`\n[anti-rea] Audit: ${report.targetDir}`);
+      console.log(`\n[IronVeil] Audit: ${report.targetDir}`);
+      console.log(`Detected Stacks: ${report.detectedStacks.length ? report.detectedStacks.join(', ') : 'Generic'}`);
       console.log(`Scanned files: ${report.scannedFiles} | Resistance Score: ${report.score}/100`);
       if (report.findings.length === 0) {
         console.log('No obvious REA/reverse-engineering leaks found.');
@@ -69,9 +79,9 @@ function main() {
     }
     const encodeStrings = !args.includes('--no-encode-strings');
     const result = hardenDirectory(inputDir, outDir, { encodeStrings });
-    console.log(`[anti-rea] Hardened ${result.copied} files -> ${result.outDir}`);
+    console.log(`[IronVeil] Hardened ${result.copied} files -> ${result.outDir}`);
     console.log(`  Stripped sensitive artifacts: ${result.stripped.length}`);
-    console.log(`  Hardened JS files: ${result.hardenedJs.length}`);
+    console.log(`  Hardened source/asset files: ${result.hardenedFiles.length}`);
     process.exit(0);
   }
 
@@ -79,10 +89,10 @@ function main() {
     const destDir = path.resolve(args[1] || './security');
     fs.mkdirSync(destDir, { recursive: true });
     const guardsSrc = path.join(__dirname, '..', 'src', 'guards');
-    for (const file of ['js-guard.js', 'native-guard.h']) {
+    for (const file of GUARD_FILES) {
       fs.copyFileSync(path.join(guardsSrc, file), path.join(destDir, file));
     }
-    console.log(`[anti-rea] Runtime guards copied to ${destDir}`);
+    console.log(`[IronVeil] Copied ${GUARD_FILES.length} universal runtime guards to ${destDir}`);
     process.exit(0);
   }
 

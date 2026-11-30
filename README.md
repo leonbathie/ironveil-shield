@@ -40,10 +40,12 @@ flowchart LR
 
 | Module | Capability | Target Threat |
 | :--- | :--- | :--- |
-| **`audit`** | Scans for `.map`, `.pdb`, `.dSYM`, `.asar`, `.env`, hardcoded API keys, `debugger`, and unminified JS | AI context extraction, secret leaks, symbol recovery |
-| **`harden`** | Strips debug/map/env files, removes comments & `sourceMappingURL`, encodes ASCII string literals | Static string dumping, LLM code comprehension |
+| **`audit`** | Auto-detects Web, Electron, Android, iOS, .NET, Native & Python stacks; scans for `.map`, `.pdb`, `.dSYM`, `.asar`, `.env`, hardcoded secrets, `android:debuggable`, disabled R8/ProGuard | AI context extraction, secret leaks, symbol recovery |
+| **`harden`** | Strips debug/map/env files, strips comments in JS/HTML/CSS/Python/Shell, encodes ASCII string literals | Static string dumping, LLM code comprehension |
 | **`js-guard.js`** | Detects hooked native APIs (`fetch`, `JSON.stringify`), DevTools timing anomalies, neuters `console` | Dynamic browser/Electron inspection & hooking |
 | **`native-guard.h`** | Cross-platform anti-debug (`IsDebuggerPresent`, `TracerPid`, `sysctl P_TRACED`) | Ghidra/IDA/x64dbg/LLDB dynamic attachment |
+| **`python-guard.py`** | Detects `sys.gettrace()`, `debugpy`/`pydevd`, `TracerPid`, and step-debug timing anomalies | Python script & backend debugging |
+| **`android-guard.kt` & `.pro`** | Runtime `Debug.isDebuggerConnected()` + `TracerPid` check + aggressive R8/ProGuard rules | JADX + AI Android APK decompilation |
 | **GitHub Actions CI** | Automated `audit` gate on every push and pull request | Accidental release of unhardened builds |
 
 ---
