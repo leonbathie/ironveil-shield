@@ -42,11 +42,10 @@ static inline bool anti_rea_is_debugger_attached(void) {
         int pid = 0;
         sscanf(line + 10, "%d", &pid);
         fclose(f);
-        if (pid != 0) return true;
-        break;
+        return pid != 0;
       }
     }
-    if (f) fclose(f);
+    fclose(f);
   }
   return false;
 

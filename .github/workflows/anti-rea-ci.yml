@@ -1,4 +1,4 @@
-name: Anti-REA Security Audit
+name: IronVeil Shield CI
 
 on:
   push:
@@ -8,7 +8,10 @@ on:
 
 jobs:
   audit:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -16,10 +19,22 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
 
       - name: Run unit tests
         run: npm test
 
+      - name: Check packaged release contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact=$(npm pack --ignore-scripts --silent)
+          mkdir -p .release-check
+          tar -xzf "$artifact" -C .release-check
+          node bin/anti-rea.js check-release .release-check/package
+
       - name: Run self-audit (non-strict on source repo)
-        run: node bin/anti-rea.js audit ./src
+        run: npm run audit:self

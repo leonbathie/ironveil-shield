@@ -3,13 +3,31 @@ package security
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Debug
+import android.os.Looper
+import android.view.Window
+import android.view.WindowManager.LayoutParams
 import java.io.File
 
 /**
  * IronVeil Android Runtime Guard (Kotlin).
- * Detects attached debuggers, debuggable manifest flags, and common instrumentation traces.
+ * Protects sensitive windows and detects attached debuggers.
  */
 object IronVeilAndroidGuard {
+
+    /**
+     * Excludes this window from Android screenshots and non-secure screen sharing.
+     * Call on the main thread before showing sensitive content. Apply separately
+     * to each new Activity or Dialog window that contains sensitive content.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun setScreenCaptureProtection(window: Window, enabled: Boolean = true) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "Screen capture protection must be set on the Android main thread."
+        }
+        val flag = LayoutParams.FLAG_SECURE
+        window.setFlags(if (enabled) flag else 0, flag)
+    }
 
     fun isDebuggerAttached(context: Context): Boolean {
         if (Debug.isDebuggerConnected() || Debug.waitingForDebugger()) {

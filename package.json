@@ -1,22 +1,33 @@
 {
-  "name": "ironveil",
-  "version": "1.0.0",
-  "description": "Zero-dependency anti-reverse-engineering & anti-AI-agent (anti-REA) build auditor, artifact hardener, and multi-platform runtime guard.",
+  "name": "ironveil-shield",
+  "version": "2.3.0",
+  "description": "Production release checks for build directories and packaged apps, plus screen capture protection for Android, Electron, and Windows.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leonbathie/ironveil-shield.git"
+  },
   "main": "src/index.js",
+  "files": [
+    "bin",
+    "src",
+    ".agents/skills/ironveil-shield/SKILL.md"
+  ],
   "bin": {
+    "ironveil-shield": "./bin/anti-rea.js",
     "ironveil": "./bin/anti-rea.js",
     "anti-rea": "./bin/anti-rea.js"
   },
   "scripts": {
-    "test": "node --test test/anti-rea.test.js",
-    "audit:self": "node bin/anti-rea.js audit ."
+    "test": "node --test",
+    "audit:self": "node bin/anti-rea.js audit ./src"
   },
   "keywords": [
     "security",
-    "anti-reverse-engineering",
-    "anti-rea",
-    "obfuscation",
-    "anti-debug",
+    "privacy",
+    "screen-capture",
+    "screenshot-protection",
+    "android",
+    "windows",
     "hardening",
     "devsecops",
     "electron-security"
@@ -24,5 +35,8 @@
   "license": "MIT",
   "engines": {
     "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "yauzl": "3.4.0"
   }
 }

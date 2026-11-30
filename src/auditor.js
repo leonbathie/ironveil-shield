@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '__pycache__']);
+const DEFAULT_MAX_TEXT_BYTES = 5 * 1024 * 1024;
+const SEVERITY_PENALTIES = { CRITICAL: 25, HIGH: 15, MEDIUM: 5, LOW: 2 };
 
 const SECRET_PATTERNS = [
   { name: 'OpenAI API Key', regex: /sk-[A-Za-z0-9]{20,}/ },
@@ -17,230 +19,160 @@ const TEXT_EXTENSIONS = new Set([
   '.js', '.mjs', '.cjs', '.ts', '.jsx', '.tsx', '.json', '.html', '.css',
   '.env', '.txt', '.xml', '.yml', '.yaml', '.py', '.sh', '.ps1', '.gradle', '.kts', '.csproj'
 ]);
+const WEB_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.html', '.css', '.wasm']);
 
-/**
- * Recursively walk a directory and return all file paths.
- * @param {string} rootDir
- * @returns {string[]}
- */
-function walkFiles(rootDir) {
-  const results = [];
-  if (!fs.existsSync(rootDir)) {
-    throw new Error(`Target directory does not exist: ${rootDir}`);
-  }
-  const stack = [rootDir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    const entries = fs.readdirSync(current, { withFileTypes: true });
+function walkFiles(rootDir, { onDirectory, onUnreadableDirectory, onUnsupported, includeIgnored = false } = {}) {
+  const stat = fs.statSync(rootDir, { throwIfNoEntry: false });
+  if (!stat?.isDirectory()) throw new Error(`Target must be an existing directory: ${rootDir}`);
+
+  const files = [];
+  const directories = [rootDir];
+  while (directories.length > 0) {
+    const current = directories.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch (error) {
+      if (!onUnreadableDirectory || !error.code) throw error;
+      onUnreadableDirectory(current, error);
+      continue;
+    }
     for (const entry of entries) {
-      if (IGNORED_DIRS.has(entry.name)) continue;
+      if (!includeIgnored && IGNORED_DIRS.has(entry.name.toLowerCase())) continue;
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
-        stack.push(fullPath);
+        if (onDirectory?.(fullPath) !== false) directories.push(fullPath);
       } else if (entry.isFile()) {
-        results.push(fullPath);
+        files.push(fullPath);
+      } else {
+        onUnsupported?.(fullPath, entry);
       }
     }
   }
-  return results;
+  return files.sort();
 }
 
-/**
- * Detect stacks and audit any Web, Mobile (Android/iOS/Flutter), Desktop/Native,
- * or Script (Python/Shell/PowerShell) directory for reverse-engineering leaks.
- * @param {string} targetDir
- */
-function auditDirectory(targetDir) {
-  const absRoot = path.resolve(targetDir);
-  const files = walkFiles(absRoot);
-  const findings = [];
-  const detectedStacks = new Set();
+function shouldScanText(file) {
+  const name = path.basename(file).toLowerCase();
+  return TEXT_EXTENSIONS.has(path.extname(name)) || name === '.env' || name.startsWith('.env.');
+}
 
-  for (const filePath of files) {
-    const relPath = path.relative(absRoot, filePath);
-    const ext = path.extname(filePath).toLowerCase();
-    const baseName = path.basename(filePath);
+function inspectPath(file, { findings, stacks }, isDirectory = false) {
+  const ext = path.extname(file).toLowerCase();
+  const name = path.basename(file).toLowerCase();
+  const symbolBundle = name.endsWith('.dsym');
+  const add = (severity, rule, detail) => findings.push({ severity, rule, file, detail });
 
-    // Stack detection
-    if (ext === '.js' || ext === '.html' || ext === '.css' || ext === '.wasm') detectedStacks.add('Web/JS');
-    if (ext === '.asar') detectedStacks.add('Electron');
-    if (baseName === 'AndroidManifest.xml' || ext === '.apk' || ext === '.aab' || ext === '.gradle' || ext === '.kts') detectedStacks.add('Android');
-    if (ext === '.ipa' || ext === '.dsym' || baseName === 'Info.plist') detectedStacks.add('iOS');
-    if (ext === '.py' || ext === '.pyc') detectedStacks.add('Python');
-    if (ext === '.sh' || ext === '.ps1') detectedStacks.add('Scripts');
-    if (ext === '.exe' || ext === '.dll' || ext === '.so' || ext === '.dylib' || ext === '.pdb') detectedStacks.add('Native/.NET');
-    if (ext === '.csproj') detectedStacks.add('.NET');
+  if (symbolBundle || (!isDirectory && (ext === '.pdb' || ext === '.debug'))) {
+    add('HIGH', 'DEBUG_SYMBOLS_PRESENT', 'Debug symbols may expose function names, types, and file paths.');
+  }
+  if (symbolBundle) stacks.add('iOS');
+  if (isDirectory) return;
 
-    // Universal artifact checks
-    if (ext === '.map') {
-      findings.push({
-        severity: 'CRITICAL',
-        rule: 'EXPOSED_SOURCE_MAP',
-        file: relPath,
-        detail: 'Source map exposes original unminified source code.'
-      });
-    }
+  if (WEB_EXTENSIONS.has(ext)) stacks.add('Web/JS');
+  if (ext === '.asar') stacks.add('Electron');
+  if (name === 'androidmanifest.xml' || ['.apk', '.aab', '.gradle', '.kts'].includes(ext)) stacks.add('Android');
+  if (ext === '.ipa' || name === 'info.plist') stacks.add('iOS');
+  if (ext === '.py' || ext === '.pyc') stacks.add('Python');
+  if (ext === '.sh' || ext === '.ps1') stacks.add('Scripts');
+  if (['.exe', '.dll', '.so', '.dylib', '.pdb'].includes(ext)) stacks.add('Native/.NET');
+  if (ext === '.csproj') stacks.add('.NET');
 
-    if (ext === '.har' || ext === '.log') {
-      findings.push({
-        severity: 'HIGH',
-        rule: 'TRAFFIC_OR_LOG_ARTIFACT',
-        file: relPath,
-        detail: 'HAR network capture or log file exposes endpoints, headers, and internal behavior to REA v7.0+.'
-      });
-    }
+  if (ext === '.map') {
+    add('CRITICAL', 'EXPOSED_SOURCE_MAP', 'Source map may expose original unminified source code.');
+  }
+  if (ext === '.har' || ext === '.log') {
+    add('HIGH', 'TRAFFIC_OR_LOG_ARTIFACT', 'A HAR capture or log file may expose endpoints, headers, and internal behavior.');
+  }
+  if (name === 'tsconfig.json' || ext === '.tsx' || (ext === '.ts' && !name.endsWith('.d.ts'))) {
+    add('MEDIUM', 'RAW_TYPESCRIPT_IN_BUILD', 'Source files or TypeScript configuration may expose implementation details.');
+  }
+  if (ext === '.asar') {
+    add('HIGH', 'UNPROTECTED_ASAR', 'Electron ASAR archives package application files in an extractable format.');
+  }
+  if (name === '.env' || name.startsWith('.env.')) {
+    add('CRITICAL', 'ENV_FILE_IN_BUNDLE', 'Bundled environment file may expose secrets and internal endpoints.');
+  }
+  if (ext === '.py') {
+    add('MEDIUM', 'PLAINTEXT_PYTHON_SOURCE', 'The release includes readable Python source.');
+  }
+}
 
-    if (baseName === 'tsconfig.json' || ext === '.ts' || ext === '.tsx') {
-      if (!relPath.endsWith('.d.ts')) {
-        findings.push({
-          severity: 'MEDIUM',
-          rule: 'RAW_TYPESCRIPT_IN_BUILD',
-          file: relPath,
-          detail: 'Raw TypeScript or tsconfig.json leaks types and architecture to static JS/TS indexers.'
-        });
-      }
-    }
+function inspectText(file, content, { findings }) {
+  const ext = path.extname(file).toLowerCase();
+  const name = path.basename(file).toLowerCase();
+  const add = (severity, rule, detail) => findings.push({ severity, rule, file, detail });
 
-    if (ext === '.pdb' || ext === '.dsym' || ext === '.debug' || baseName.endsWith('.dSYM')) {
-      findings.push({
-        severity: 'HIGH',
-        rule: 'DEBUG_SYMBOLS_PRESENT',
-        file: relPath,
-        detail: 'Debug symbols expose function names, types, and file paths to Ghidra/IDA/LLM.'
-      });
-    }
-
-    if (ext === '.asar') {
-      findings.push({
-        severity: 'HIGH',
-        rule: 'UNPROTECTED_ASAR',
-        file: relPath,
-        detail: 'Electron ASAR archive can be extracted easily unless bytecode (bytenode) or integrity checks are used.'
-      });
-    }
-
-    if (baseName === '.env' || baseName.startsWith('.env.')) {
-      findings.push({
-        severity: 'CRITICAL',
-        rule: 'ENV_FILE_IN_BUNDLE',
-        file: relPath,
-        detail: 'Environment file bundled in target directory may leak secrets and endpoints.'
-      });
-    }
-
-    if (ext === '.py') {
-      findings.push({
-        severity: 'MEDIUM',
-        rule: 'PLAINTEXT_PYTHON_SOURCE',
-        file: relPath,
-        detail: 'Plaintext .py script is directly readable; consider Nuitka/Cython compilation or bytecode hardening.'
-      });
-    }
-
-    if (!TEXT_EXTENSIONS.has(ext) && !baseName.startsWith('.env')) {
-      continue;
-    }
-
-    let content = '';
-    try {
-      const stat = fs.statSync(filePath);
-      if (stat.size <= 5 * 1024 * 1024) {
-        content = fs.readFileSync(filePath, 'utf8');
-      }
-    } catch {
-      continue;
-    }
-
-    if (!content) continue;
-
-    for (const pattern of SECRET_PATTERNS) {
-      if (pattern.regex.test(content)) {
-        findings.push({
-          severity: 'CRITICAL',
-          rule: 'HARDCODED_SECRET',
-          file: relPath,
-          detail: `Potential ${pattern.name} detected in artifact.`
-        });
-      }
-    }
-
-    // Web / JS checks
-    if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
-      if (/\/\/#\s*sourceMappingURL=/.test(content)) {
-        findings.push({
-          severity: 'HIGH',
-          rule: 'SOURCE_MAPPING_URL',
-          file: relPath,
-          detail: 'Contains sourceMappingURL directive pointing to source map.'
-        });
-      }
-      if (/\bdebugger\b/.test(content)) {
-        findings.push({
-          severity: 'MEDIUM',
-          rule: 'DEBUGGER_STATEMENT',
-          file: relPath,
-          detail: 'Contains raw debugger statement.'
-        });
-      }
-      const lines = content.split('\n');
-      const avgLineLen = content.length / Math.max(lines.length, 1);
-      if (lines.length > 25 && avgLineLen < 120) {
-        findings.push({
-          severity: 'LOW',
-          rule: 'UNMINIFIED_JS',
-          file: relPath,
-          detail: 'JavaScript appears unminified/formatted, making LLM comprehension easy.'
-        });
-      }
-    }
-
-    // Android checks
-    if (baseName === 'AndroidManifest.xml' && /android:debuggable\s*=\s*["']true["']/.test(content)) {
-      findings.push({
-        severity: 'CRITICAL',
-        rule: 'ANDROID_DEBUGGABLE_TRUE',
-        file: relPath,
-        detail: 'AndroidManifest.xml has android:debuggable="true", allowing trivial runtime inspection.'
-      });
-    }
-
-    if ((baseName === 'build.gradle' || baseName === 'build.gradle.kts') && /minifyEnabled\s+false|isMinifyEnabled\s*=\s*false/.test(content)) {
-      findings.push({
-        severity: 'HIGH',
-        rule: 'ANDROID_MINIFY_DISABLED',
-        file: relPath,
-        detail: 'R8/ProGuard minification is disabled; JADX + AI agents can decompile readable Kotlin/Java.'
-      });
-    }
-
-    // .NET checks
-    if (ext === '.csproj' && !/PublishAot|DebugType\s*>\s*none/i.test(content)) {
-      findings.push({
-        severity: 'LOW',
-        rule: 'DOTNET_NO_AOT_OR_STRIP',
-        file: relPath,
-        detail: '.csproj does not enable PublishAot or DebugType=none; IL bytecode is easy to decompile.'
-      });
-    }
+  for (const { name, regex } of SECRET_PATTERNS) {
+    if (regex.test(content)) add('CRITICAL', 'HARDCODED_SECRET', `Potential ${name} detected in artifact.`);
   }
 
-  const penalty = findings.reduce((acc, item) => {
-    if (item.severity === 'CRITICAL') return acc + 25;
-    if (item.severity === 'HIGH') return acc + 15;
-    if (item.severity === 'MEDIUM') return acc + 5;
-    return acc + 2;
-  }, 0);
+  if (WEB_EXTENSIONS.has(ext) && /(?:\/\/|\/\*)[#@][^\S\r\n]*sourceMappingURL\s*=/.test(content)) {
+    add('HIGH', 'SOURCE_MAPPING_URL', 'Contains a sourceMappingURL directive.');
+  }
+  if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
+    if (/(?:^|[;{}])[^\S\r\n]*debugger(?=[^\S\r\n]*(?:;|\r?$|\/\/|\/\*))/m.test(content)) {
+      add('MEDIUM', 'DEBUGGER_STATEMENT', 'Possible debugger statement in JavaScript.');
+    }
+    const lines = content.split('\n').length;
+    if (lines > 25 && content.length / lines < 120) {
+      add('LOW', 'UNMINIFIED_JS', 'JavaScript appears to be formatted rather than minified.');
+    }
+  }
+  if (name === 'androidmanifest.xml' && /android:debuggable\s*=\s*["']true["']/.test(content)) {
+    add('CRITICAL', 'ANDROID_DEBUGGABLE_TRUE', 'AndroidManifest.xml enables debugging.');
+  }
+  if ((name === 'build.gradle' || name === 'build.gradle.kts') && /minifyEnabled\s+false|isMinifyEnabled\s*=\s*false/.test(content)) {
+    add('HIGH', 'ANDROID_MINIFY_DISABLED', 'Build configuration mentions disabled R8/ProGuard minification.');
+  }
+  if (ext === '.csproj' && !/<PublishAot>\s*true\s*<\/PublishAot>|<DebugType>\s*none\s*<\/DebugType>/i.test(content)) {
+    add('LOW', 'DOTNET_NO_AOT_OR_STRIP', '.csproj does not explicitly enable PublishAot or set DebugType to none.');
+  }
+}
 
+function summarizeAudit({ findings, stacks, scannedFiles, skippedFiles }) {
+  const penalty = findings.reduce((sum, { severity }) => sum + SEVERITY_PENALTIES[severity], 0);
   return {
-    targetDir: absRoot,
-    detectedStacks: Array.from(detectedStacks),
-    scannedFiles: files.length,
+    detectedStacks: Array.from(stacks).sort(),
+    scannedFiles,
+    skippedFiles,
     findings,
     score: Math.max(0, 100 - penalty)
   };
 }
 
+function auditDirectory(targetDir) {
+  const absRoot = path.resolve(targetDir);
+  const audit = { findings: [], stacks: new Set(), skippedFiles: [] };
+  const files = walkFiles(absRoot, {
+    onDirectory(directory) {
+      if (path.basename(directory).toLowerCase().endsWith('.dsym')) {
+        inspectPath(path.relative(absRoot, directory), audit, true);
+        return false;
+      }
+    }
+  });
+
+  for (const filePath of files) {
+    const file = path.relative(absRoot, filePath);
+    inspectPath(file, audit);
+    if (!shouldScanText(file)) continue;
+
+    try {
+      if (fs.statSync(filePath).size > DEFAULT_MAX_TEXT_BYTES) {
+        audit.skippedFiles.push({ file, reason: 'Text file exceeds 5 MiB.' });
+        continue;
+      }
+      inspectText(file, fs.readFileSync(filePath, 'utf8'), audit);
+    } catch (error) {
+      if (!error.code) throw error;
+      audit.skippedFiles.push({ file, reason: `Unable to read file (${error.code}).` });
+    }
+  }
+
+  return { targetDir: absRoot, ...summarizeAudit({ ...audit, scannedFiles: files.length }) };
+}
+
 module.exports = {
-  auditDirectory,
-  walkFiles
+  DEFAULT_MAX_TEXT_BYTES, auditDirectory, walkFiles, shouldScanText, inspectPath, inspectText, summarizeAudit
 };

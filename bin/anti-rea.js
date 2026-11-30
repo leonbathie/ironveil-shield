@@ -3,102 +3,201 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { auditDirectory, hardenDirectory } = require('../src');
+const { version } = require('../package.json');
+const { auditDirectory, checkRelease, hardenDirectory } = require('../src');
+const { installSkill } = require('../src/skill-install');
 
+const NAME = 'IronVeil Shield';
+const PLATFORM_GUARDS = new Map([
+  ['android', 'android-guard.kt'],
+  ['electron', 'electron-capture-guard.js'],
+  ['windows', 'windows-capture-guard.h']
+]);
 const GUARD_FILES = [
   'js-guard.js',
   'native-guard.h',
   'python-guard.py',
-  'android-guard.kt',
-  'ironveil-proguard.pro'
+  'ironveil-proguard.pro',
+  ...PLATFORM_GUARDS.values()
 ];
 
 function printHelp() {
-  console.log(`IronVeil (anti-rea) v1.0.0 — Universal Anti-Reverse-Engineering Toolkit
-Supports: Web/JS/Electron, Mobile (Android/iOS), Desktop (.NET/C/C++/Rust), Scripts (Python/Shell)
+  console.log(`${NAME} v${version}
+Capture protection and release artifact tools
 
 Usage:
-  ironveil audit <dir> [--strict] [--json]
-  ironveil harden <dir> --out <outDir> [--no-encode-strings]
-  ironveil init-guard <destDir>
-`);
+  ironveil-shield audit [dir] [--strict] [--json]
+  ironveil-shield check-release <dir-or-package> [--client-policy <file.json>] [--esbuild-metafile <file.json>] [--json] [--max-text-mib <1-64>]
+  ironveil-shield harden <dir> --out <outDir> [--rewrite-sources] [--no-encode-strings]
+  ironveil-shield init-guard [destDir] [--platform android|electron|windows]
+  ironveil-shield init-skill [projectDir] [--agent agents|codex|claude-code|antigravity|cursor|copilot|gemini|opencode]
+  ironveil-shield --version
+
+The ironveil and anti-rea command names are also supported.`);
 }
 
-function getFlagValue(args, flag) {
-  const idx = args.indexOf(flag);
-  if (idx !== -1 && idx + 1 < args.length) {
-    return args[idx + 1];
+function parseCommandArgs(args, options) {
+  const flags = Object.create(null);
+  let target;
+  let positionalOnly = false;
+
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '--' && !positionalOnly) {
+      positionalOnly = true;
+    } else if (arg.startsWith('-') && !positionalOnly) {
+      if (!Object.hasOwn(options, arg)) throw new Error(`Unknown option: ${arg}`);
+      if (Object.hasOwn(flags, arg)) throw new Error(`Duplicate option: ${arg}`);
+      if (options[arg] === 'value') {
+        const value = args[++index];
+        if (!value || value.startsWith('-')) throw new Error(`Missing value for ${arg}.`);
+        flags[arg] = value;
+      } else {
+        flags[arg] = true;
+      }
+    } else {
+      if (target !== undefined) throw new Error(`Unexpected argument: ${arg}`);
+      if (!arg) throw new Error('Directory path cannot be empty.');
+      target = arg;
+    }
   }
-  return null;
+
+  return { target, flags };
 }
 
-function main() {
-  const args = process.argv.slice(2);
-  const cmd = args[0];
+function installGuards(destDir, guardFiles) {
+  const guardsSrc = path.join(__dirname, '..', 'src', 'guards');
+  const pending = [];
 
-  if (!cmd || cmd === '--help' || cmd === '-h') {
+  for (const file of guardFiles) {
+    const source = path.join(guardsSrc, file);
+    const destination = path.join(destDir, file);
+    const existing = fs.lstatSync(destination, { throwIfNoEntry: false });
+    if (!existing) {
+      pending.push({ source, destination });
+    } else if (!existing.isFile() || !fs.readFileSync(source).equals(fs.readFileSync(destination))) {
+      throw new Error(`Guard already exists with different contents: ${destination}. Choose a separate directory to review the new template.`);
+    }
+  }
+
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const { source, destination } of pending) {
+    fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
+  }
+  return pending.length;
+}
+
+function printReleaseReport(report) {
+  console.log(`[${NAME}] Release ${report.passed ? 'passed' : 'blocked'}: ${JSON.stringify(report.targetPath)}`);
+  console.log(`Files inventoried: ${report.scannedFiles} | Text files checked: ${report.textFilesScanned}`);
+  if (report.clientPolicyApplied) console.log('Client policy applied.');
+  if (report.esbuildMetafileChecked) console.log('esbuild output metadata checked.');
+  for (const { severity, rule, file, detail } of report.findings) {
+    console.log(`  [${severity}] ${rule} -> ${JSON.stringify(file)}: ${detail}`);
+  }
+  for (const { file, reason } of report.skippedFiles) {
+    console.log(`  [NOT SCANNED] ${JSON.stringify(file)}: ${reason}`);
+  }
+}
+
+async function main([command, ...args]) {
+  if (!command || command === '--help' || command === '-h' ||
+      (args.length === 1 && ['--help', '-h'].includes(args[0]) && ['audit', 'check-release', 'harden', 'init-guard', 'init-skill'].includes(command))) {
     printHelp();
-    process.exit(0);
+    return 0;
   }
 
-  if (cmd === 'audit') {
-    const targetDir = args[1] || '.';
-    const strict = args.includes('--strict');
-    const asJson = args.includes('--json');
+  if (command === '--version' && args.length === 0) {
+    console.log(version);
+    return 0;
+  }
 
-    const report = auditDirectory(targetDir);
+  if (command === 'audit') {
+    const { target = '.', flags } = parseCommandArgs(args, { '--strict': true, '--json': true });
+    const report = auditDirectory(target);
 
-    if (asJson) {
+    if (flags['--json']) {
       console.log(JSON.stringify(report, null, 2));
     } else {
-      console.log(`\n[IronVeil] Audit: ${report.targetDir}`);
-      console.log(`Detected Stacks: ${report.detectedStacks.length ? report.detectedStacks.join(', ') : 'Generic'}`);
-      console.log(`Scanned files: ${report.scannedFiles} | Resistance Score: ${report.score}/100`);
-      if (report.findings.length === 0) {
-        console.log('No obvious REA/reverse-engineering leaks found.');
-      } else {
-        for (const f of report.findings) {
-          console.log(`  [${f.severity}] ${f.rule} -> ${f.file}: ${f.detail}`);
-        }
+      console.log(`[${NAME}] Audit: ${report.targetDir}`);
+      console.log(`Detected stacks: ${report.detectedStacks.join(', ') || 'Generic'}`);
+      console.log(`Files visited: ${report.scannedFiles} | Audit score: ${report.score}/100`);
+      if (report.findings.length === 0) console.log('No findings in the files checked.');
+      for (const finding of report.findings) {
+        console.log(`  [${finding.severity}] ${finding.rule} -> ${finding.file}: ${finding.detail}`);
+      }
+      for (const skipped of report.skippedFiles) {
+        console.log(`  [NOT SCANNED] ${skipped.file}: ${skipped.reason}`);
       }
     }
 
-    const hasBlocking = report.findings.some((f) => f.severity === 'CRITICAL' || f.severity === 'HIGH');
-    if (strict && hasBlocking) {
-      process.exit(1);
-    }
-    process.exit(0);
+    const hasBlocking = report.findings.some(({ severity }) => severity === 'CRITICAL' || severity === 'HIGH');
+    return flags['--strict'] && hasBlocking ? 1 : 0;
   }
 
-  if (cmd === 'harden') {
-    const inputDir = args[1];
-    const outDir = getFlagValue(args, '--out');
-    if (!inputDir || !outDir) {
-      console.error('Error: harden requires <dir> and --out <outDir>.');
-      process.exit(1);
+  if (command === 'check-release') {
+    const { target, flags } = parseCommandArgs(args, {
+      '--json': true, '--max-text-mib': 'value', '--client-policy': 'value', '--esbuild-metafile': 'value'
+    });
+    if (!target) throw new Error('check-release requires <dir-or-package>.');
+    const size = flags['--max-text-mib'];
+    if (size !== undefined && (!/^[1-9][0-9]?$/.test(size) || Number(size) > 64)) {
+      throw new Error('--max-text-mib must be an integer from 1 to 64.');
     }
-    const encodeStrings = !args.includes('--no-encode-strings');
-    const result = hardenDirectory(inputDir, outDir, { encodeStrings });
-    console.log(`[IronVeil] Hardened ${result.copied} files -> ${result.outDir}`);
-    console.log(`  Stripped sensitive artifacts: ${result.stripped.length}`);
-    console.log(`  Hardened source/asset files: ${result.hardenedFiles.length}`);
-    process.exit(0);
+    const report = await checkRelease(target, {
+      maxTextBytes: size === undefined ? undefined : Number(size) * 1024 * 1024,
+      clientPolicyPath: flags['--client-policy'],
+      esbuildMetafilePath: flags['--esbuild-metafile']
+    });
+    if (flags['--json']) console.log(JSON.stringify(report, null, 2));
+    else printReleaseReport(report);
+    return report.passed ? 0 : 1;
   }
 
-  if (cmd === 'init-guard') {
-    const destDir = path.resolve(args[1] || './security');
-    fs.mkdirSync(destDir, { recursive: true });
-    const guardsSrc = path.join(__dirname, '..', 'src', 'guards');
-    for (const file of GUARD_FILES) {
-      fs.copyFileSync(path.join(guardsSrc, file), path.join(destDir, file));
-    }
-    console.log(`[IronVeil] Copied ${GUARD_FILES.length} universal runtime guards to ${destDir}`);
-    process.exit(0);
+  if (command === 'harden') {
+    const { target, flags } = parseCommandArgs(args, {
+      '--out': 'value',
+      '--rewrite-sources': true,
+      '--no-encode-strings': true
+    });
+    const outDir = flags['--out'];
+    if (!target || !outDir) throw new Error('harden requires <dir> and --out <outDir>.');
+    const omitEncoding = Boolean(flags['--no-encode-strings']);
+    const result = hardenDirectory(target, outDir, {
+      rewriteSources: Boolean(flags['--rewrite-sources']) || omitEncoding,
+      encodeStrings: !omitEncoding
+    });
+    console.log(`[${NAME}] Copied ${result.copied} files to ${result.outDir}`);
+    console.log(`  Excluded sensitive artifacts: ${result.stripped.length}`);
+    console.log(`  Rewritten source files: ${result.hardenedFiles.length}`);
+    return 0;
   }
 
-  console.error(`Unknown command: ${cmd}`);
-  printHelp();
-  process.exit(1);
+  if (command === 'init-guard') {
+    const { target = './security', flags } = parseCommandArgs(args, { '--platform': 'value' });
+    const platform = flags['--platform'];
+    const platformFile = PLATFORM_GUARDS.get(platform);
+    if (platform && !platformFile) throw new Error(`Unsupported guard platform: ${platform}. Use android, electron or windows.`);
+    const files = platformFile ? [platformFile] : GUARD_FILES;
+    const destDir = path.resolve(target);
+    const copied = installGuards(destDir, files);
+    console.log(`[${NAME}] Copied ${copied} of ${files.length} guard templates to ${destDir}`);
+    return 0;
+  }
+
+  if (command === 'init-skill') {
+    const { target = '.', flags } = parseCommandArgs(args, { '--agent': 'value' });
+    const { destination, installed } = installSkill(target, flags['--agent']);
+    console.log(`[${NAME}] Skill ${installed ? 'installed' : 'already installed'} at ${destination}`);
+    return 0;
+  }
+
+  throw new Error(`Unknown command: ${command}. Run ironveil-shield --help for usage.`);
 }
 
-main();
+main(process.argv.slice(2)).then((code) => {
+  process.exitCode = code;
+}).catch((error) => {
+  console.error(`[${NAME}] ${error.message}`);
+  process.exitCode = 1;
+});

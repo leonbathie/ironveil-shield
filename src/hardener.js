@@ -7,6 +7,7 @@ const { walkFiles } = require('./auditor');
 const STRIP_EXTENSIONS = new Set(['.map', '.pdb', '.debug', '.dsym', '.har', '.log']);
 const STRIP_FILENAMES = new Set(['tsconfig.json']);
 const JS_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
+const REWRITE_EXTENSIONS = new Set([...JS_EXTENSIONS, '.css', '.html', '.py', '.sh']);
 
 /**
  * Encode ASCII string literals using a runtime XOR char-code decoder so
@@ -94,58 +95,112 @@ function hardenScript(source) {
     .join('\n');
 }
 
+function resolveOutputPath(target) {
+  const missing = [];
+  let current = target;
+  while (!fs.lstatSync(current, { throwIfNoEntry: false })) {
+    const parent = path.dirname(current);
+    if (parent === current) throw new Error(`Cannot resolve output directory: ${target}`);
+    missing.unshift(path.basename(current));
+    current = parent;
+  }
+  return path.join(fs.realpathSync.native(current), ...missing);
+}
+
+function containsPath(directory, candidate) {
+  const relative = path.relative(directory, candidate);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function rewriteSource(source, ext, options) {
+  if (JS_EXTENSIONS.has(ext)) return hardenJavaScript(source, options);
+  if (ext === '.css' || ext === '.html') return hardenMarkupOrCss(source, ext);
+  return hardenScript(source);
+}
+
 /**
- * Copy and harden a build/project directory into outDir across Web, Scripts, and Native artifacts.
+ * Publish a clean copy of a build directory with release artifacts removed.
  * @param {string} inputDir
  * @param {string} outDir
- * @param {{ encodeStrings?: boolean }} [options]
+ * @param {{ rewriteSources?: boolean, encodeStrings?: boolean }} [options]
  */
 function hardenDirectory(inputDir, outDir, options = {}) {
   const absIn = path.resolve(inputDir);
   const absOut = path.resolve(outDir);
-
-  if (absIn === absOut) {
-    throw new Error('Output directory must be different from input directory.');
+  const sourceDir = fs.realpathSync.native(absIn);
+  const existingOutput = fs.lstatSync(absOut, { throwIfNoEntry: false });
+  if (existingOutput && !existingOutput.isDirectory()) {
+    throw new Error('Output path must be a directory and cannot be a symbolic link.');
   }
 
-  fs.mkdirSync(absOut, { recursive: true });
-  const files = walkFiles(absIn);
+  const outputDir = resolveOutputPath(absOut);
+  if (containsPath(sourceDir, outputDir) || containsPath(outputDir, sourceDir)) {
+    throw new Error('Input and output directories must not overlap.');
+  }
+  if (existingOutput && fs.readdirSync(outputDir).length > 0) {
+    throw new Error(`Output directory must be empty: ${absOut}`);
+  }
 
   const stripped = [];
+  const files = walkFiles(sourceDir, {
+    onDirectory(directory) {
+      if (!path.basename(directory).toLowerCase().endsWith('.dsym')) return true;
+      stripped.push(path.relative(sourceDir, directory));
+      return false;
+    }
+  });
   const hardenedFiles = [];
+  const rewriteSources = options.rewriteSources ?? (typeof options.encodeStrings === 'boolean');
   let copied = 0;
 
-  for (const filePath of files) {
-    const rel = path.relative(absIn, filePath);
-    const ext = path.extname(filePath).toLowerCase();
-    const base = path.basename(filePath);
+  const outputParent = path.dirname(outputDir);
+  fs.mkdirSync(outputParent, { recursive: true });
+  const stagingDir = fs.mkdtempSync(path.join(outputParent, '.ironveil-'));
+  let published = false;
+  try {
+    for (const filePath of files) {
+      const rel = path.relative(sourceDir, filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      const base = path.basename(filePath).toLowerCase();
 
-    if (STRIP_EXTENSIONS.has(ext) || STRIP_FILENAMES.has(base) || base === '.env' || base.startsWith('.env.')) {
-      stripped.push(rel);
-      continue;
+      if (STRIP_EXTENSIONS.has(ext) || STRIP_FILENAMES.has(base) || base === '.env' || base.startsWith('.env.')) {
+        stripped.push(rel);
+        continue;
+      }
+
+      const destPath = path.join(stagingDir, rel);
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      if (rewriteSources && REWRITE_EXTENSIONS.has(ext)) {
+        const source = fs.readFileSync(filePath, 'utf8');
+        fs.writeFileSync(destPath, rewriteSource(source, ext, options), 'utf8');
+        fs.chmodSync(destPath, fs.statSync(filePath).mode & 0o777);
+        hardenedFiles.push(rel);
+      } else {
+        fs.copyFileSync(filePath, destPath);
+      }
+      copied++;
     }
 
-    const destPath = path.join(absOut, rel);
-    fs.mkdirSync(path.dirname(destPath), { recursive: true });
-
-    if (JS_EXTENSIONS.has(ext)) {
-      const raw = fs.readFileSync(filePath, 'utf8');
-      fs.writeFileSync(destPath, hardenJavaScript(raw, options), 'utf8');
-      hardenedFiles.push(rel);
-      copied++;
-    } else if (ext === '.css' || ext === '.html') {
-      const raw = fs.readFileSync(filePath, 'utf8');
-      fs.writeFileSync(destPath, hardenMarkupOrCss(raw, ext), 'utf8');
-      hardenedFiles.push(rel);
-      copied++;
-    } else if (ext === '.py' || ext === '.sh') {
-      const raw = fs.readFileSync(filePath, 'utf8');
-      fs.writeFileSync(destPath, hardenScript(raw), 'utf8');
-      hardenedFiles.push(rel);
-      copied++;
-    } else {
-      fs.copyFileSync(filePath, destPath);
-      copied++;
+    fs.chmodSync(stagingDir, existingOutput ? existingOutput.mode & 0o777 : 0o777 & ~process.umask());
+    // Windows cannot rename a directory over an existing directory, even if it is empty.
+    if (existingOutput) fs.rmdirSync(outputDir);
+    try {
+      fs.renameSync(stagingDir, outputDir);
+      published = true;
+    } catch (error) {
+      if (existingOutput) {
+        try {
+          fs.mkdirSync(outputDir, { mode: existingOutput.mode & 0o777 });
+        } catch {
+          // Keep the original publication error if the output cannot be restored.
+        }
+      }
+      throw error;
+    }
+  } finally {
+    if (!published) {
+      fs.chmodSync(stagingDir, 0o700);
+      fs.rmSync(stagingDir, { recursive: true, force: true });
     }
   }
 
