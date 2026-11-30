@@ -1,0 +1,25 @@
+{
+  "name": "anti-rea",
+  "version": "1.0.0",
+  "description": "Multi-layer Anti-Reverse-Engineering & Anti-AI-Agent (anti-REA) build auditor, hardener, and runtime guard toolkit.",
+  "main": "src/index.js",
+  "bin": {
+    "anti-rea": "./bin/anti-rea.js"
+  },
+  "scripts": {
+    "test": "node --test test/anti-rea.test.js",
+    "audit:self": "node bin/anti-rea.js audit ."
+  },
+  "keywords": [
+    "security",
+    "anti-reverse-engineering",
+    "obfuscation",
+    "anti-debug",
+    "hardening",
+    "anti-rea"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
