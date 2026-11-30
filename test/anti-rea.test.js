@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const vm = require('node:vm');
 const { auditDirectory, hardenDirectory, hardenJavaScript, hardenMarkupOrCss, hardenScript } = require('../src');
 const jsGuard = require('../src/guards/js-guard');
 
@@ -69,8 +70,12 @@ test('hardenDirectory strips maps/pdb/env and hardens JS, HTML, CSS, Python', ()
   }
 });
 
-test('hardenJavaScript, hardenMarkupOrCss, hardenScript work standalone', () => {
-  assert.equal(hardenJavaScript('/* c */\nconst x = "hello_world";').includes('hello_world'), false);
+test('hardenJavaScript, hardenMarkupOrCss, hardenScript work standalone and execute validly', () => {
+  const hardened = hardenJavaScript('/* c */\nconst x = "hello_world";\nreturn x;');
+  assert.equal(hardened.includes('hello_world'), false);
+  const decoded = vm.runInNewContext(`(function(){ ${hardened} })()`);
+  assert.equal(decoded, 'hello_world');
+
   assert.equal(hardenMarkupOrCss('<!-- x --><p>a</p>', '.html'), '<p>a</p>');
   assert.equal(hardenScript('# drop\necho 1'), 'echo 1');
 });

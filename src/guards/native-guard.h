@@ -65,6 +65,12 @@ static inline bool anti_rea_is_debugger_attached(void) {
 #endif
 }
 
+static inline void anti_rea_deobfuscate(char* buf, size_t len, uint8_t key) {
+  for (size_t i = 0; i < len; ++i) {
+    buf[i] ^= (char)(key + (uint8_t)(i & 0xFF));
+  }
+}
+
 static inline void anti_rea_enforce(void (*on_tamper)(void)) {
   if (anti_rea_is_debugger_attached()) {
     if (on_tamper) {

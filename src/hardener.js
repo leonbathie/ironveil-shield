@@ -4,26 +4,31 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { walkFiles } = require('./auditor');
 
-const STRIP_EXTENSIONS = new Set(['.map', '.pdb', '.debug', '.dsym']);
+const STRIP_EXTENSIONS = new Set(['.map', '.pdb', '.debug', '.dsym', '.har', '.log']);
+const STRIP_FILENAMES = new Set(['tsconfig.json']);
 const JS_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 
 /**
- * Encode ASCII string literals into hex-escaped equivalents to hinder naive
- * string extraction and LLM semantic scanning.
+ * Encode ASCII string literals using a runtime XOR char-code decoder so
+ * multi-pass AST/JS indexers (e.g. REA v7.0+) cannot statically extract plain strings.
  * @param {string} code
  * @returns {string}
  */
-function encodeStringsLight(code) {
-  return code.replace(/(["'])(?:(?=(\\?))\2.)*?\1/g, (match) => {
+function encodeStringsStrong(code) {
+  let used = false;
+  const key = 0x5A;
+  const transformed = code.replace(/(["'])(?:(?=(\\?))\2.)*?\1/g, (match) => {
     if (match.length <= 4 || match.includes('\\')) return match;
-    const quote = match[0];
     const inner = match.slice(1, -1);
     if (/[^ -~]/.test(inner)) return match;
-    const hexed = Array.from(inner)
-      .map((ch) => '\\x' + ch.charCodeAt(0).toString(16).padStart(2, '0'))
-      .join('');
-    return `${quote}${hexed}${quote}`;
+    used = true;
+    const bytes = Array.from(inner).map((ch) => ch.charCodeAt(0) ^ key);
+    return `_ivd([${bytes.join(',')}],${key})`;
   });
+
+  if (!used) return transformed;
+  const decoder = 'function _ivd(a,k){return a.map(function(c){return String.fromCharCode(c^k)}).join("");}\n';
+  return decoder + transformed;
 }
 
 /**
@@ -41,7 +46,7 @@ function hardenJavaScript(source, options = {}) {
     .replace(/\bdebugger\b;?/g, '');
 
   if (options.encodeStrings !== false) {
-    out = encodeStringsLight(out);
+    out = encodeStringsStrong(out);
   }
 
   return out
@@ -115,7 +120,7 @@ function hardenDirectory(inputDir, outDir, options = {}) {
     const ext = path.extname(filePath).toLowerCase();
     const base = path.basename(filePath);
 
-    if (STRIP_EXTENSIONS.has(ext) || base === '.env' || base.startsWith('.env.')) {
+    if (STRIP_EXTENSIONS.has(ext) || STRIP_FILENAMES.has(base) || base === '.env' || base.startsWith('.env.')) {
       stripped.push(rel);
       continue;
     }

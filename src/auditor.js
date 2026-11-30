@@ -81,6 +81,26 @@ function auditDirectory(targetDir) {
       });
     }
 
+    if (ext === '.har' || ext === '.log') {
+      findings.push({
+        severity: 'HIGH',
+        rule: 'TRAFFIC_OR_LOG_ARTIFACT',
+        file: relPath,
+        detail: 'HAR network capture or log file exposes endpoints, headers, and internal behavior to REA v7.0+.'
+      });
+    }
+
+    if (baseName === 'tsconfig.json' || ext === '.ts' || ext === '.tsx') {
+      if (!relPath.endsWith('.d.ts')) {
+        findings.push({
+          severity: 'MEDIUM',
+          rule: 'RAW_TYPESCRIPT_IN_BUILD',
+          file: relPath,
+          detail: 'Raw TypeScript or tsconfig.json leaks types and architecture to static JS/TS indexers.'
+        });
+      }
+    }
+
     if (ext === '.pdb' || ext === '.dsym' || ext === '.debug' || baseName.endsWith('.dSYM')) {
       findings.push({
         severity: 'HIGH',
